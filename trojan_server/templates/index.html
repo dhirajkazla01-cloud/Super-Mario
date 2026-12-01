@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Remote screenshot feed</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 1.5rem; background: #0f1115; color: #e7e9ee;
+         font: 1rem/1.55 ui-sans-serif, system-ui, "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; align-items: baseline;
+           max-width: 110rem; margin: 0 auto 1rem; }
+  h1 { margin: 0; font-size: 1.1rem; font-weight: 600; }
+  #state { font-size: .9rem; }
+  #state[data-tone="ok"] { color: #6ee7a8; }
+  #state[data-tone="warn"] { color: #f5c451; }
+  #state[data-tone="err"] { color: #ff8b8b; }
+  #next { margin-left: auto; font-size: .85rem; color: #7f8798;
+          font-variant-numeric: tabular-nums; }
+  main { max-width: 110rem; margin: 0 auto; }
+  figure { margin: 0; background: #171a21; border: 1px solid #262b36;
+           border-radius: 10px; overflow: hidden; }
+  img { display: block; width: 100%; height: auto; }
+  figcaption { display: flex; justify-content: space-between; gap: 1rem;
+               padding: .6rem .85rem; border-top: 1px solid #262b36;
+               font-size: .8rem; color: #8b93a3; font-variant-numeric: tabular-nums; }
+  #empty { padding: 6rem 1rem; text-align: center; color: #7f8798; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Remote screenshot feed</h1>
+  <span id="state" data-tone="warn" role="status" aria-live="polite">Connecting...</span>
+  <span id="next"></span>
+</header>
+<main>
+  <figure id="frame" hidden>
+    <img id="shot" alt="Latest screenshot from the target machine">
+    <figcaption><span id="file"></span><span id="stamp"></span></figcaption>
+  </figure>
+  <p id="empty">No screenshot received yet.</p>
+</main>
+<script>
+(() => {
+  "use strict";
+
+  const POLL_MS = 30000;
+  const stateEl = document.getElementById("state");
+  const nextEl = document.getElementById("next");
+  const frame = document.getElementById("frame");
+  const shot = document.getElementById("shot");
+  const fileEl = document.getElementById("file");
+  const stampEl = document.getElementById("stamp");
+  const emptyEl = document.getElementById("empty");
+
+  let seen = null;
+  let attempts = 0;
+  let pollTimer = null;
+  let tickTimer = null;
+  let busy = false;
+
+  const say = (text, tone) => {
+    stateEl.textContent = text;
+    stateEl.dataset.tone = tone;
+  };
+
+  const preload = (src) => new Promise((resolve, reject) => {
+    const probe = new Image();
+    probe.onload = () => resolve();
+    probe.onerror = () => reject(new Error("image failed"));
+    probe.src = src;
+  });
+
+  function schedule() {
+    clearTimeout(pollTimer);
+    clearInterval(tickTimer);
+    let left = Math.round(POLL_MS / 1000);
+    nextEl.textContent = `next check in ${left}s`;
+    tickTimer = setInterval(() => {
+      left -= 1;
+      if (left <= 0) {
+        clearInterval(tickTimer);
+        nextEl.textContent = "checking...";
+        return;
+      }
+      nextEl.textContent = `next check in ${left}s`;
+    }, 1000);
+    pollTimer = setTimeout(refresh, POLL_MS);
+  }
+
+  async function refresh() {
+    if (busy) return;
+    busy = true;
+    clearTimeout(pollTimer);
+    clearInterval(tickTimer);
+    try {
+      const res = await fetch("/latest", { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      attempts = 0;
+
+      if (!data.filename) {
+        say("Waiting for the first screenshot", "warn");
+        return schedule();
+      }
+      if (data.filename === seen) {
+        say("No new screenshot", "warn");
+        return schedule();
+      }
+
+      const url = `/shots/${encodeURIComponent(data.filename)}?v=${Date.now()}`;
+      await preload(url);
+
+      shot.src = url;
+      seen = data.filename;
+      fileEl.textContent = data.filename;
+      stampEl.textContent = data.received_at
+        ? new Date(data.received_at * 1000).toLocaleTimeString()
+        : "";
+      frame.hidden = false;
+      emptyEl.hidden = true;
+      say("Live", "ok");
+    } catch (err) {
+      attempts += 1;
+      say(`Server unreachable (attempt ${attempts})`, "err");
+    } finally {
+      busy = false;
+    }
+    schedule();
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") refresh();
+  });
+
+  refresh();
+})();
+</script>
+</body>
+</html>
